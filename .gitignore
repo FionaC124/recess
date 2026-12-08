@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+# Secrets and personal data: never commit
+credentials.json
+token.json
+*.db
+evals/emails/
+evals/results/*.json
+.env

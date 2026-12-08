@@ -1,0 +1,32 @@
+[project]
+name = "recess"
+version = "0.1.0"
+description = "Recess: find it, fit it, bring a friend. Finds things to do across your inbox, saved pages and the web, fits them into your calendar, and invites a friend. An MCP server for Claude."
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = [
+  "mcp>=2.3",
+  "anthropic>=2.18",
+  "google-api-python-client>=2.200",
+  "google-auth-oauthlib>=1.2",
+  "beautifulsoup4>=4.12",
+  "python-dateutil>=2.9",
+  "pydantic>=2.7",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+recess = "recess.cli:main"
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["server"]
+
+[tool.pytest.ini_options]
+pythonpath = ["server"]
+testpaths = ["tests"]
