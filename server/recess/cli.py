@@ -28,7 +28,7 @@ def _print(data) -> None:
 
 def run_quiz() -> dict:
     """Ask the quiz in the terminal. Returns answers keyed by question id."""
-    from .quiz import QUESTIONS
+    from .quiz import QUESTIONS, QuizError, validate_answer
 
     print("Quick quiz so Recess can suggest things you'll like. Press Enter to skip optional questions.\n")
     answers: dict = {}
@@ -37,25 +37,29 @@ def run_quiz() -> dict:
             print(q["question"] + ("" if q["required"] else " (optional)"))
             if q.get("hint"):
                 print(f"  {q['hint']}")
-            if q["type"] == "text":
-                value = input("> ").strip()
-                if value or not q["required"]:
-                    answers[q["id"]] = value
-                    break
-                continue
-            for i, opt in enumerate(q["options"], 1):
+            for i, opt in enumerate(q.get("options", []), 1):
                 print(f"  {i:>2}. {opt}")
-            raw = input("> " if q["type"] == "single" else "> numbers, comma-separated: ").strip()
-            if not raw and not q["required"]:
-                break
+            prompt = "> numbers, comma-separated: " if q["type"] == "multi" else "> "
+            raw = input(prompt).strip()
+            value: object = raw
+            if q["type"] != "text" and raw:
+                numbers = raw.replace(" ", "").split(",")
+                if all(n.isdigit() and 1 <= int(n) <= len(q["options"]) for n in numbers):
+                    picks = [q["options"][int(n) - 1] for n in numbers]
+                    value = picks if q["type"] == "multi" else (picks[0] if len(picks) == 1 else None)
+                elif not q.get("allow_other"):
+                    value = None
+            if value is None:
+                print("  Please enter the number(s) from the list.")
+                continue
             try:
-                picks = [q["options"][int(n) - 1] for n in raw.replace(" ", "").split(",") if n]
-            except (ValueError, IndexError):
-                picks = []
-            if picks and (q["type"] == "multi" or len(picks) == 1):
-                answers[q["id"]] = picks if q["type"] == "multi" else picks[0]
-                break
-            print("  Please enter the number(s) from the list.")
+                cleaned = validate_answer(q["id"], value)  # checked now, so a typo never loses earlier answers
+            except QuizError as exc:
+                print(f"  {str(exc).split(': ', 1)[-1]}")
+                continue
+            if cleaned is not None:
+                answers[q["id"]] = value
+            break
         print()
     return answers
 
