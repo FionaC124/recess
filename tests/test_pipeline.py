@@ -52,11 +52,37 @@ def test_baseline_needs_no_llm(store, settings):
     assert llm.calls == []
 
 
-def test_missing_city_asks_for_setup(store, settings):
+def test_new_user_gets_the_quiz_before_any_recommendations(store, settings):
     from recess.models import Preferences
     store.set_preferences("u1", Preferences())
-    out = make_recess(store, settings, FakeLLM()).find("anything", calendar=FixedCalendar([]))
-    assert "city" in out["error"]
+    llm = FakeLLM()
+    out = make_recess(store, settings, llm).find("anything", calendar=FixedCalendar([]))
+    assert out["needs_quiz"] is True
+    assert {q["id"] for q in out["questions"]} >= {"city", "interests", "budget", "deal_types"}
+    assert llm.calls == []  # no Claude spend before the quiz
+
+
+def test_deal_with_no_fixed_time_survives_a_busy_calendar_and_kind_filter_works(store, settings):
+    deal = Event(kind="deal", title="BOGO burritos", brand="Chipotle", start_date="2026-12-11",
+                 end_date="2026-12-13", venue="Any Chipotle location", categories=["food"])
+    store.upsert_event("u1", deal, "email", "chipotle@email.com")
+    seed(store)
+    parsed = ParsedRequest(date_from="2026-12-12", date_to="2026-12-12", kinds=["deal"])
+    app = make_recess(store, settings, FakeLLM(parsed=parsed))
+    cal = FixedCalendar([Busy(NOW.replace(day=12, hour=9), NOW.replace(day=12, hour=22), "All-day thing")])
+    out = app.find("any food deals saturday", calendar=cal, config=PipelineConfig(web=False))
+    assert [(r["title"], r["kind"], r["brand"]) for r in out["results"]] == [("BOGO burritos", "deal", "Chipotle")]
+    assert out["results"][0]["fits_calendar"] is None  # flexible timing: rerank suggests when to go
+
+
+def test_open_request_uses_quiz_interests_to_retrieve(store, settings):
+    seed(store)
+    store.upsert_event("u1", Event(title="Trivia night", start_date="2026-12-12", start_time="19:00"), "email", None)
+    parsed = ParsedRequest(date_from="2026-12-12", date_to="2026-12-12")  # "something fun": no keywords
+    app = make_recess(store, settings, FakeLLM(parsed=parsed))
+    out = app.find("something fun", calendar=None, config=PipelineConfig(calendar=False, web=False, rerank=False))
+    titles = [r["title"] for r in out["results"]]
+    assert titles[-1] == "Trivia night"  # both outdoor items match the "Outdoors & hiking" interest first
 
 
 def test_usage_is_logged(store, settings):

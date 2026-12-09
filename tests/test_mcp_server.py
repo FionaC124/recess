@@ -27,11 +27,11 @@ def test_server_exposes_all_three_primitives_and_find_works(store, settings):
             return tools, resources, templates, prompts, found, ev, prompt
 
     tools, resources, templates, prompts, found, ev, prompt = anyio.run(run)
-    assert tools == {"find_events", "get_event", "check_availability", "add_to_calendar", "find_contact",
-                     "save_event_from_url", "sync_now", "set_preferences"}
-    assert resources == {"recess://me/preferences", "recess://me/sources", "recess://me/stats"}
+    assert tools == {"find_events", "get_quiz", "save_quiz_answers", "get_event", "check_availability",
+                     "add_to_calendar", "find_contact", "save_event_from_url", "sync_now", "set_preferences"}
+    assert resources == {"recess://me/preferences", "recess://quiz", "recess://me/sources", "recess://me/stats"}
     assert templates == {"recess://events/{event_id}", "recess://me/free-time/{day}"}
-    assert prompts == {"find_something", "plan_with_friend", "fill_my_weekend"}
+    assert prompts == {"get_started", "find_something", "plan_with_friend", "fill_my_weekend"}
     payload = found.structured_content or json.loads(found.content[0].text)
     assert payload["results"][0]["title"] == "Lantern Walk"
     assert json.loads(ev.contents[0].text)["title"] == "Lantern Walk"

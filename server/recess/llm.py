@@ -51,16 +51,19 @@ class ClaudeLLM:
 
     # ---- ingest ------------------------------------------------------------
     def triage(self, emails: list[dict], prefs: Preferences) -> set[str]:
-        """emails: [{id, sender, subject, snippet}] -> ids that list events near the user."""
+        """emails: [{id, sender, subject, snippet}] -> ids worth extracting things to do from."""
         result = self._parse(
             TriageResult,
             system=(
-                "You sort promotional emails. An email 'has_events' only if it advertises one or more "
-                "specific events with a date (concerts, classes, markets, talks, parties, screenings, "
-                "races, tastings, openings...) that a person could attend in or near the user's city, "
-                "or online. Sales, product launches, shipping notices and generic brand promos are not events."
+                "You sort promotional emails for someone looking for things to do. Mark has_events=true when "
+                "the email offers something they could go do or use, in or near their city or online, within "
+                "roughly the next month: events, classes or sessions, film or show times, openings and pop-ups, "
+                "or limited-time deals of a type the user wants (see their profile). A deal counts only if it "
+                "matches one of their deal types; 'Shopping sales' covers retail sales, and without it retail "
+                "sales are false. Shipping notices, receipts, account emails, newsletters with no offer or "
+                "happening, and promos for places far away are false."
             ),
-            user=f"User's city: {prefs.city or 'unknown'}\n\nEmails:\n{json.dumps(emails, ensure_ascii=False)}",
+            user=f"{prefs.profile()}\n\nEmails:\n{json.dumps(emails, ensure_ascii=False)}",
             effort="low",
         )
         return {d.id for d in result.decisions if d.has_events}
@@ -69,14 +72,18 @@ class ClaudeLLM:
         result = self._parse(
             ExtractedEvents,
             system=(
-                "Extract every distinct event from the content. Resolve relative dates ('this Saturday') "
-                "using the date the content was sent. Use 24-hour HH:MM times in the event's local time. "
-                "If a price is not stated, leave price fields empty; set is_free only when the content says "
-                "free. Prefer the event's own link over unsubscribe or tracking links when both appear. "
-                "Skip events that are clearly far from the user's city unless they are online. "
-                "Return an empty list if there are no events."
+                "Extract every distinct thing to do from the content, setting kind for each: events, class "
+                "sessions, showtimes, deals and ongoing activities. Resolve relative dates ('this Saturday') "
+                "using the date the content was sent. Use 24-hour HH:MM times in local time. "
+                "Deals: start_date is the first valid day and end_date the expiry; leave times empty unless "
+                "the deal has hours (e.g. happy hour 4-6pm); put the brand in brand; venue is the specific "
+                "location or 'Any <brand> location'; put the terms in description. "
+                "Classes on a repeating schedule: list each dated session within 30 days of the send date. "
+                "If a price is not stated, leave price fields empty; set is_free only when it says free. "
+                "Prefer the item's own link over unsubscribe or tracking links. Skip things clearly far from "
+                "the user's city unless online or chain-wide. Return an empty list if there is nothing."
             ),
-            user=f"User's city: {prefs.city or 'unknown'}\n{context}\n\n---\n{text}",
+            user=f"{prefs.profile()}\n{context}\n\n---\n{text}",
         )
         return result.events
 
@@ -87,9 +94,11 @@ class ClaudeLLM:
             system=(
                 "Turn a request for things to do into search filters. Today's date and weekday are given; "
                 "'this weekend' means the coming Friday to Sunday (or the current one if today is Fri-Sun). "
-                "With no date mentioned, search the next 7 days. Only set max_price, free_only, area or "
-                "time_of_day when the user asked for them. Keywords should be words event listings would "
-                "use, including close synonyms (e.g. 'outdoorsy' -> outdoor, hike, park, garden)."
+                "With no date mentioned, search the next 7 days. Only set max_price, free_only, area, kinds or "
+                "time_of_day when the user asked for them (e.g. kinds=['deal'] for 'any deals on food?', "
+                "kinds=['showing'] for 'a movie'). Keywords should be words listings would use, including "
+                "close synonyms (e.g. 'outdoorsy' -> outdoor, hike, park, garden; 'cheap eats' -> deal, bogo, "
+                "happy hour). Leave keywords empty for open requests like 'something fun'."
             ),
             user=f"Today: {now:%A %Y-%m-%d %H:%M}\nCity: {prefs.city or 'unknown'}\nRequest: {request}",
             effort="low",
@@ -105,14 +114,16 @@ class ClaudeLLM:
         return self._parse(
             RerankResult,
             system=(
-                f"Pick up to {k} events that best match the request, best first. Respect every explicit "
-                "constraint (date, time of day, price, area). Prefer events that fit inside the user's free "
-                "time. Use the user's interests only to break ties. Each reason is one short sentence and "
-                "mentions timing when the calendar matters. Only use ids from the list. Return fewer picks "
-                "rather than weak matches."
+                f"Pick up to {k} things that best match the request, best first. Respect every explicit "
+                "constraint (date, time of day, price, area, type). Prefer things inside the user's free time. "
+                "For an open request ('something fun'), lean on their profile: interests, hobbies, budget, vibe, "
+                "best times and things to avoid; mix types when it helps (an event, a class, a deal). For deals "
+                "and other things with no fixed time, suggest when to go from their free time. Each reason is "
+                "one short sentence and mentions timing when the calendar matters. Only use ids from the list. "
+                "Return fewer picks rather than weak matches."
             ),
             user=(
-                f"Request: {request}\nCity: {prefs.city}\nInterests: {', '.join(prefs.interests) or 'none given'}\n"
+                f"Request: {request}\n{prefs.profile()}\n"
                 f"Free time: {'; '.join(free_time) or 'calendar not available'}\n\n"
                 f"Candidates:\n{json.dumps(listing, ensure_ascii=False)}"
             ),
@@ -127,10 +138,13 @@ class ClaudeLLM:
         messages: list[dict] = [{
             "role": "user",
             "content": (
-                f"Find specific upcoming events in or near {prefs.city} between {parsed.date_from} and "
-                f"{parsed.date_to} that match: {request}\n"
-                "List up to 10 events. For each give: title, date, start and end time, venue, neighborhood, "
-                "address, price, and the event page URL. Only include events with a confirmed date in that range."
+                f"Find specific things to do in or near {prefs.city} between {parsed.date_from} and "
+                f"{parsed.date_to} that match this request: {request}\n"
+                f"About the person:\n{prefs.profile()}\n"
+                "Look for events, class sessions (e.g. pilates, pottery), movie or show times, and limited-time "
+                "local deals (food and drink specials, BOGO offers) that suit them. List up to 10. For each give: "
+                "type, title, brand, date (or valid dates for deals), start and end time, venue, neighborhood, "
+                "address, price or deal terms, and the page URL. Only include things confirmed for that date range."
             ),
         }]
         tools = [{"type": "web_search_20260318", "name": "web_search", "max_uses": 4, "user_location": location}]

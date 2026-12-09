@@ -1,5 +1,7 @@
 """find_events: the one search path behind the Claude connector, the extension and the evals.
 
+Finds "things to do" of every kind: events, class sessions, showtimes, deals and ongoing activities.
+
 parse -> availability -> retrieve -> web -> hard filters -> rerank
 Each step can be switched off, so the eval can measure what each one adds.
 """
@@ -87,8 +89,10 @@ def find_events(store: Store, llm: LLM, user_id: str, request: str, now: datetim
         free_time = [s.describe() for s in free_slots(busy, parsed.date_from, parsed.date_to,
                                                          prefs.timezone, prefs.travel_buffer_min)]
 
-    # 3. retrieve from the user's index (inbox + saved pages + earlier web finds)
-    candidates = store.search(user_id, parsed, limit=config.candidates)
+    # 3. retrieve from the user's index (inbox + saved pages + earlier web finds).
+    #    Open requests ("something fun") have no keywords, so the quiz interests steer retrieval.
+    candidates = store.search(user_id, parsed, limit=config.candidates,
+                              boost=[*prefs.interests, *prefs.hobbies])
     sources = {"index": len(candidates), "web": 0}
 
     # 4. web
@@ -137,6 +141,8 @@ def _passes_filters(ev: Event, parsed: ParsedRequest) -> bool:
     start = ev.start_date
     end = ev.end_date or ev.start_date
     if start > parsed.date_to or end < parsed.date_from:
+        return False
+    if parsed.kinds and ev.kind not in parsed.kinds:
         return False
     if parsed.free_only and not (ev.is_free or ev.price_min == 0):
         return False

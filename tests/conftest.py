@@ -49,7 +49,9 @@ class FakeLLM:
 @pytest.fixture
 def store(tmp_path):
     s = Store(tmp_path / "test.db")
-    s.set_preferences("u1", Preferences(city="Chicago", region="IL", country="US", timezone=TZ))
+    s.set_preferences("u1", Preferences(city="Chicago", region="IL", country="US", timezone=TZ,
+                                        interests=["Outdoors & hiking"], deal_types=["Food & drink deals"],
+                                        quiz_completed_at="2026-12-01T00:00:00+00:00"))
     yield s
     s.close()
 

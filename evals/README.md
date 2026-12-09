@@ -18,7 +18,8 @@ database + a fixed calendar per case), so a score change means the code changed,
 ```
 
 Mix them: date words ("this weekend", "Friday night"), budgets, free, neighborhoods, vibes
-("outdoorsy", "low-key"), and at least 5 cases where the calendar should rule something out.
+("outdoorsy", "low-key"), every kind (a deal, a class, a movie), open requests that rely on the quiz
+profile ("something fun Saturday"), and at least 5 cases where the calendar should rule something out.
 
 4. Run: `python evals/run_search_eval.py`. Each pipeline step is scored separately:
 

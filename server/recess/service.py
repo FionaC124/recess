@@ -16,6 +16,7 @@ from .ingest import webpage
 from .ingest.sync import sync_inbox
 from .llm import LLM
 from .models import Preferences
+from .quiz import apply_answers, quiz_for_client
 from .search.pipeline import PipelineConfig, find_events
 from .store import Store
 
@@ -55,8 +56,11 @@ class Recess:
     # ---- actions -------------------------------------------------------------
     def find(self, request: str, calendar: CalendarReader | None = None,
              config: PipelineConfig = PipelineConfig()) -> dict:
-        if not self.prefs.city:
-            return {"error": "Set your city first (set_preferences), so results are local to you."}
+        if not self.prefs.quiz_completed_at:
+            return {"needs_quiz": True,
+                    "message": "Recommendations start after the quick quiz. Ask the user these questions, "
+                               "then call save_quiz_answers.",
+                    **quiz_for_client()}
         cal = calendar
         if cal is None and config.calendar:
             try:
@@ -120,6 +124,15 @@ class Recess:
         self._log("sync", **{k: v for k, v in asdict(report).items() if k != "errors"},
                   n_errors=len(report.errors))
         return asdict(report)
+
+    def quiz(self) -> dict:
+        return {"completed": bool(self.prefs.quiz_completed_at), **quiz_for_client()}
+
+    def save_quiz(self, answers: dict) -> dict:
+        prefs = apply_answers(self.prefs, answers)  # raises QuizError with a clear message if invalid
+        self.store.set_preferences(self.user_id, prefs)
+        self._log("quiz_completed", answered=sorted(k for k, v in answers.items() if v))
+        return {"saved": True, "profile": prefs.profile()}
 
     def set_preferences(self, **changes) -> dict:
         p = self.prefs.model_copy(update={k: v for k, v in changes.items() if v is not None})

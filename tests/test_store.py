@@ -46,3 +46,27 @@ def test_multi_day_event_overlapping_window_is_found(store):
     store.upsert_event("u1", ev(title="Holiday lights", start_date="2026-12-01", end_date="2026-12-31"), "email", None)
     p = ParsedRequest(date_from="2026-12-12", date_to="2026-12-12")
     assert [e.title for e in store.search("u1", p)] == ["Holiday lights"]
+
+
+def test_v01_database_is_upgraded_in_place(tmp_path):
+    import sqlite3
+
+    from recess.store import Store
+
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(path)
+    old.executescript("""
+        CREATE TABLE events (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, title TEXT NOT NULL,
+            start_date TEXT NOT NULL, start_time TEXT, end_date TEXT, end_time TEXT, venue TEXT,
+            neighborhood TEXT, address TEXT, city TEXT, price_min REAL, price_max REAL, is_free INTEGER,
+            categories TEXT NOT NULL DEFAULT '[]', url TEXT, description TEXT, source_type TEXT NOT NULL,
+            source_name TEXT, first_seen TEXT NOT NULL, last_seen TEXT NOT NULL);
+        CREATE VIRTUAL TABLE events_fts USING fts5(id UNINDEXED, user_id UNINDEXED, title, venue,
+            neighborhood, categories, description);
+        INSERT INTO events VALUES ('e1','u1','Lantern walk','2026-12-12',NULL,NULL,NULL,NULL,NULL,NULL,NULL,
+            NULL,NULL,NULL,'["outdoors"]',NULL,NULL,'email',NULL,'t','t');
+    """)
+    old.close()
+    s = Store(path)
+    [e] = s.search("u1", ParsedRequest(date_from="2026-12-12", date_to="2026-12-12", keywords=["lantern"]))
+    assert (e.title, e.kind) == ("Lantern walk", "event")

@@ -22,7 +22,9 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS events (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'event',
     title TEXT NOT NULL,
+    brand TEXT,
     start_date TEXT NOT NULL,
     start_time TEXT, end_date TEXT, end_time TEXT,
     venue TEXT, neighborhood TEXT, address TEXT, city TEXT,
@@ -36,7 +38,7 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS events_user_date ON events(user_id, start_date);
 CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
-    id UNINDEXED, user_id UNINDEXED, title, venue, neighborhood, categories, description,
+    id UNINDEXED, user_id UNINDEXED, title, brand, kind, venue, neighborhood, categories, description,
     tokenize = 'porter unicode61'
 );
 CREATE TABLE IF NOT EXISTS processed_messages (
@@ -64,7 +66,7 @@ CREATE TABLE IF NOT EXISTS web_cache (
 """
 
 _EVENT_COLUMNS = [
-    "title", "start_date", "start_time", "end_date", "end_time", "venue", "neighborhood",
+    "kind", "title", "brand", "start_date", "start_time", "end_date", "end_time", "venue", "neighborhood",
     "address", "city", "price_min", "price_max", "is_free", "categories", "url", "description",
 ]
 
@@ -97,7 +99,20 @@ class Store:
         self.path = str(path)
         self.db = sqlite3.connect(self.path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
+        self._migrate()
         self.db.executescript(SCHEMA)
+
+    def _migrate(self) -> None:
+        """Bring databases made by v0.1 up to date (adds kind and brand)."""
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(events)")}
+        if cols and "kind" not in cols:
+            self.db.execute("ALTER TABLE events ADD COLUMN kind TEXT NOT NULL DEFAULT 'event'")
+            self.db.execute("ALTER TABLE events ADD COLUMN brand TEXT")
+            self.db.execute("DROP TABLE IF EXISTS events_fts")
+            self.db.executescript(SCHEMA)
+            for row in self.db.execute("SELECT * FROM events").fetchall():
+                self._index(row)
+            self.db.commit()
 
     def close(self) -> None:
         self.db.close()
@@ -151,22 +166,29 @@ class Store:
                 f"UPDATE events SET {', '.join(f'{c} = ?' for c in _EVENT_COLUMNS)}, last_seen = ? WHERE id = ?",
                 (*[merged[c] for c in _EVENT_COLUMNS], now, eid),
             )
-        row = self.db.execute("SELECT * FROM events WHERE id = ?", (eid,)).fetchone()
-        self.db.execute("DELETE FROM events_fts WHERE id = ?", (eid,))
-        self.db.execute(
-            "INSERT INTO events_fts(id, user_id, title, venue, neighborhood, categories, description) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (eid, user_id, row["title"], row["venue"], row["neighborhood"],
-             " ".join(json.loads(row["categories"])), row["description"]),
-        )
+        self._index(self.db.execute("SELECT * FROM events WHERE id = ?", (eid,)).fetchone())
         self.db.commit()
         return eid
+
+    def _index(self, row: sqlite3.Row) -> None:
+        self.db.execute("DELETE FROM events_fts WHERE id = ?", (row["id"],))
+        self.db.execute(
+            "INSERT INTO events_fts(id, user_id, title, brand, kind, venue, neighborhood, categories, description) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (row["id"], row["user_id"], row["title"], row["brand"], row["kind"], row["venue"],
+             row["neighborhood"], " ".join(json.loads(row["categories"])), row["description"]),
+        )
 
     def get_event(self, user_id: str, eid: str) -> StoredEvent | None:
         row = self.db.execute("SELECT * FROM events WHERE id = ? AND user_id = ?", (eid, user_id)).fetchone()
         return _row_to_event(row) if row else None
 
-    def search(self, user_id: str, parsed: ParsedRequest, limit: int = 40) -> list[StoredEvent]:
-        """Candidates that pass the hard filters. Keyword matches come first, by BM25 score."""
+    def search(self, user_id: str, parsed: ParsedRequest, limit: int = 40,
+               boost: Iterable[str] = ()) -> list[StoredEvent]:
+        """Candidates that pass the hard filters. Keyword matches come first, by BM25 score.
+
+        boost: extra words (the user's interests) used only when the request itself has no keywords.
+        """
         where = [
             "e.user_id = ?",
             "e.start_date <= ?",
@@ -178,11 +200,15 @@ class Store:
         elif parsed.max_price is not None:
             where.append("(e.is_free = 1 OR e.price_min IS NULL OR e.price_min <= ?)")
             args.append(parsed.max_price)
+        if parsed.kinds:
+            where.append(f"e.kind IN ({', '.join('?' for _ in parsed.kinds)})")
+            args.extend(parsed.kinds)
         base = " AND ".join(where)
 
         results: list[StoredEvent] = []
         seen: set[str] = set()
-        fts = _fts_query([*parsed.keywords, *parsed.categories, parsed.area or ""])
+        words = [*parsed.keywords, *parsed.categories, parsed.area or ""]
+        fts = _fts_query(words) or _fts_query(boost)
         if fts:
             rows = self.db.execute(
                 f"SELECT e.* FROM events_fts f JOIN events e ON e.id = f.id "

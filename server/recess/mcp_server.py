@@ -10,11 +10,13 @@ from mcp_types import ToolAnnotations
 from .service import Recess
 
 INSTRUCTIONS = (
-    "Recess: find it, fit it, bring a friend. It finds things to do from the user's event emails, pages "
-    "they saved and the web, fits them around their Google Calendar, and books them with a friend. "
-    "Use find_events for any 'what should I do / find me something' request and pass the user's words "
-    "as the request. Before add_to_calendar with invites, confirm the event and the friend's email with "
-    "the user. If find_events says the city is missing, ask for it and call set_preferences."
+    "Recess: find it, fit it, bring a friend. It finds things to do (events, classes, showtimes, local "
+    "deals) from the user's emails, pages they saved and the web, fits them around their Google Calendar, "
+    "and books them with a friend. New users start with a short quiz: if find_events returns needs_quiz, "
+    "ask the questions conversationally, a few at a time, offering the listed options, then call "
+    "save_quiz_answers. Use find_events for any 'what should I do / find me something' request and pass "
+    "the user's words as the request. Before add_to_calendar with invites, confirm the item and the "
+    "friend's email with the user."
 )
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
@@ -26,10 +28,27 @@ def create_server(recess: Recess) -> MCPServer:
     # ---- tools ---------------------------------------------------------------
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=True))
     def find_events(request: str) -> dict:
-        """Find things to do that match a request in plain words, e.g. 'something outdoorsy Saturday
-        afternoon under $30'. Searches the user's event emails, saved pages and the web, skips anything
-        that clashes with their calendar, and returns up to 5 picks with a reason for each."""
+        """Find things to do that match a request in plain words: events, classes, movie times and local
+        deals, e.g. 'something outdoorsy Saturday afternoon under $30', 'a pilates class tomorrow',
+        'any food deals this weekend', or just 'something fun'. Searches the user's emails, saved pages
+        and the web, uses their quiz profile, skips anything that clashes with their calendar, and returns
+        up to 5 picks with a reason for each. Returns needs_quiz for users who haven't done the quiz."""
         return recess.find(request)
+
+    @mcp.tool(annotations=READ_ONLY)
+    def get_quiz() -> dict:
+        """The onboarding quiz (interests, hobbies, budget, deals, vibe, timing) and whether it's done."""
+        return recess.quiz()
+
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, idempotentHint=True, openWorldHint=False))
+    def save_quiz_answers(answers: dict) -> dict:
+        """Save the user's quiz answers, keyed by question id (see get_quiz). Multi-choice answers are
+        lists of the exact option text. Returns an error message naming any answer to fix."""
+        from .quiz import QuizError
+        try:
+            return recess.save_quiz(answers)
+        except QuizError as exc:
+            return {"saved": False, "error": str(exc)}
 
     @mcp.tool(annotations=READ_ONLY)
     def get_event(event_id: str) -> dict:
@@ -63,20 +82,24 @@ def create_server(recess: Recess) -> MCPServer:
         return recess.sync(days)
 
     @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, idempotentHint=True, openWorldHint=False))
-    def set_preferences(city: str | None = None, region: str | None = None, country: str | None = None,
-                        timezone: str | None = None, home_area: str | None = None,
-                        interests: list[str] | None = None, travel_buffer_min: int | None = None) -> dict:
-        """Set the user's city (required before searching), timezone (IANA name, e.g. America/New_York),
-        home neighborhood, interests, and the travel buffer in minutes kept around calendar events."""
-        return recess.set_preferences(city=city, region=region, country=country, timezone=timezone,
-                                      home_area=home_area, interests=interests,
+    def set_preferences(region: str | None = None, country: str | None = None, home_area: str | None = None,
+                        travel_buffer_min: int | None = None) -> dict:
+        """Fine-tune settings the quiz doesn't ask: region/state, 2-letter country code (helps web search),
+        home neighborhood, and the travel buffer in minutes kept around calendar events. To change
+        interests, budget or other quiz answers, redo the quiz with save_quiz_answers."""
+        return recess.set_preferences(region=region, country=country, home_area=home_area,
                                       travel_buffer_min=travel_buffer_min)
 
     # ---- resources -------------------------------------------------------------
     @mcp.resource("recess://me/preferences", mime_type="application/json")
     def preferences() -> str:
-        """The user's city, timezone, neighborhood, interests and travel buffer."""
+        """The user's profile from the quiz: city, interests, hobbies, budget, deals, vibe, timing."""
         return recess.prefs.model_dump_json(indent=2)
+
+    @mcp.resource("recess://quiz", mime_type="application/json")
+    def quiz() -> str:
+        """The onboarding quiz questions and options."""
+        return json.dumps(recess.quiz(), indent=2)
 
     @mcp.resource("recess://me/sources", mime_type="application/json")
     def sources() -> str:
@@ -100,6 +123,13 @@ def create_server(recess: Recess) -> MCPServer:
         return json.dumps(recess.availability(day, day), indent=2)
 
     # ---- prompts ---------------------------------------------------------------
+    @mcp.prompt(title="Get started")
+    def get_started() -> str:
+        """Take the quick quiz, then get your first suggestions."""
+        return ("Help me get started with Recess. Call get_quiz and ask me the questions conversationally, a "
+                "few at a time, showing the options. Then save my answers with save_quiz_answers, and use "
+                "find_events to suggest 3 things for this weekend that fit my calendar.")
+
     @mcp.prompt(title="Find something to do")
     def find_something(vibe: str, when: str = "this weekend", budget: str = "any") -> str:
         """Find events matching a vibe, time and budget."""
