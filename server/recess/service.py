@@ -55,19 +55,23 @@ class Recess:
 
     # ---- actions -------------------------------------------------------------
     def find(self, request: str, calendar: CalendarReader | None = None,
-             config: PipelineConfig = PipelineConfig()) -> dict:
+             config: PipelineConfig = PipelineConfig(), progress=lambda _msg: None) -> dict:
         if not self.prefs.quiz_completed_at:
             return {"needs_quiz": True,
                     "message": "Recommendations start after the quick quiz. Ask the user these questions, "
                                "then call save_quiz_answers.",
                     **quiz_for_client()}
         cal = calendar
+        calendar_note = None
         if cal is None and config.calendar:
             try:
                 cal = self.calendar()
-            except Exception:
-                cal = None  # search still works without the calendar
-        result = find_events(self.store, self.llm, self.user_id, request, self.now(), cal, config)
+            except Exception as exc:  # search still works without the calendar
+                cal = None
+                calendar_note = f"Calendar not used: {exc}"
+        result = find_events(self.store, self.llm, self.user_id, request, self.now(), cal, config, progress)
+        if calendar_note:
+            result.warnings.insert(0, calendar_note)
         self._log("find", request=request, n_results=len(result.picks), sources=result.sources,
                   skipped_busy=len(result.removed_for_conflicts))
         return result.to_dict()

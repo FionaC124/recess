@@ -90,3 +90,29 @@ def test_usage_is_logged(store, settings):
     app = make_recess(store, settings, FakeLLM(parsed=ParsedRequest(date_from="2026-12-12", date_to="2026-12-12")))
     app.find("anything", calendar=FixedCalendar([]), config=PipelineConfig(web=False))
     assert {"user_id": "u1", "surface": "test", "action": "find", "n": 1} in store.usage_summary("u1")
+
+
+def test_web_failure_is_reported_and_retried_next_time(store, settings):
+    parsed = ParsedRequest(date_from="2026-12-12", date_to="2026-12-13")
+    llm = FakeLLM(parsed=parsed)
+
+    def broken(*args):
+        llm.calls.append("web")
+        raise RuntimeError("web search returned no text (web search errors: ['unavailable'])")
+    llm.web_events = broken
+    app = make_recess(store, settings, llm)
+    out = app.find("something fun this weekend", calendar=FixedCalendar([]))
+    assert any("Web search failed" in w and "unavailable" in w for w in out["warnings"])
+    assert any("recess sync" in w for w in out["warnings"])  # tells a new user what to do next
+    app.find("something fun this weekend", calendar=FixedCalendar([]))
+    assert llm.calls.count("web") == 2  # a failure is never cached
+
+
+def test_progress_is_reported_for_each_step(store, settings):
+    seed(store)
+    llm = FakeLLM(parsed=ParsedRequest(date_from="2026-12-12", date_to="2026-12-12"))
+    steps: list[str] = []
+    make_recess(store, settings, llm).find("anything", calendar=FixedCalendar([]), progress=steps.append)
+    assert [s.split(" (")[0] for s in steps] == [
+        "Understanding your request", "Checking your calendar", "Searching your saved things to do",
+        "Searching the web", "Picking the best of 2 options"]

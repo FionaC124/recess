@@ -147,19 +147,23 @@ class ClaudeLLM:
                 "address, price or deal terms, and the page URL. Only include things confirmed for that date range."
             ),
         }]
-        tools = [{"type": "web_search_20260318", "name": "web_search", "max_uses": 4, "user_location": location}]
+        tools = [{"type": "web_search_20260318", "name": "web_search", "max_uses": 3, "user_location": location}]
+        client = self.client.with_options(timeout=150, max_retries=1)  # don't leave the user waiting forever
         response = None
-        for _ in range(4):  # continue if the server pauses a long search turn
-            response = self.client.beta.messages.create(
+        for _ in range(3):  # continue if the server pauses a long search turn
+            response = client.beta.messages.create(
                 model=self.model, max_tokens=16000, betas=[FALLBACK_BETA], fallbacks="default",
-                output_config={"effort": "medium"}, tools=tools, messages=messages,
+                output_config={"effort": "low"}, tools=tools, messages=messages,
             )
             if response.stop_reason != "pause_turn":
                 break
             messages.append({"role": "assistant", "content": response.content})
         if response is None or response.stop_reason == "refusal":
-            return []
+            raise RuntimeError(f"Claude declined the web search (stop_reason={getattr(response, 'stop_reason', None)})")
+        tool_errors = [getattr(b.content, "error_code", "unknown") for b in response.content
+                       if b.type == "web_search_tool_result" and not isinstance(b.content, list)]
         found = "\n".join(b.text for b in response.content if b.type == "text")
         if not found.strip():
-            return []
+            detail = f"web search errors: {tool_errors}" if tool_errors else f"stop_reason={response.stop_reason}"
+            raise RuntimeError(f"web search returned no text ({detail})")
         return self.extract(found, context="Source: web search results", prefs=prefs)

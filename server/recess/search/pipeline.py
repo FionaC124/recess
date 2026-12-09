@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
@@ -50,9 +51,11 @@ class FindResult:
     picks: list[Pick]
     removed_for_conflicts: list[dict] = field(default_factory=list)
     sources: dict = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
+            **({"warnings": self.warnings} if self.warnings else {}),
             "request": self.request,
             "filters": self.filters.model_dump(exclude_defaults=True),
             "free_time": self.free_time,
@@ -71,10 +74,14 @@ def baseline_parse(request: str, now: datetime) -> ParsedRequest:
 
 
 def find_events(store: Store, llm: LLM, user_id: str, request: str, now: datetime,
-                calendar: CalendarReader | None = None, config: PipelineConfig = PipelineConfig()) -> FindResult:
+                calendar: CalendarReader | None = None, config: PipelineConfig = PipelineConfig(),
+                progress: Callable[[str], None] = lambda _msg: None) -> FindResult:
     prefs = store.get_preferences(user_id)
+    warnings: list[str] = []
 
     # 1. parse
+    if config.parse:
+        progress("Understanding your request")
     parsed = llm.parse_request(request, now, prefs) if config.parse else baseline_parse(request, now)
     if parsed.date_from < now.date().isoformat():
         parsed.date_from = now.date().isoformat()
@@ -84,12 +91,14 @@ def find_events(store: Store, llm: LLM, user_id: str, request: str, now: datetim
     free_time: list[str] = []
     checked_calendar = calendar is not None and config.calendar
     if checked_calendar:
+        progress("Checking your calendar")
         start, end = window(parsed.date_from, parsed.date_to, prefs.timezone)
         busy = calendar.busy(start, end)
         free_time = [s.describe() for s in free_slots(busy, parsed.date_from, parsed.date_to,
                                                          prefs.timezone, prefs.travel_buffer_min)]
 
     # 3. retrieve from the user's index (inbox + saved pages + earlier web finds).
+    progress("Searching your saved things to do")
     #    Open requests ("something fun") have no keywords, so the quiz interests steer retrieval.
     candidates = store.search(user_id, parsed, limit=config.candidates,
                               boost=[*prefs.interests, *prefs.hobbies])
@@ -97,7 +106,10 @@ def find_events(store: Store, llm: LLM, user_id: str, request: str, now: datetim
 
     # 4. web
     if config.web and prefs.city:
-        web_ids = _web_search(store, llm, user_id, request, parsed, prefs)
+        progress("Searching the web (this is the slow part, up to a minute or two)")
+        web_ids, web_warning = _web_search(store, llm, user_id, request, parsed, prefs)
+        if web_warning:
+            warnings.append(web_warning)
         have = {c.id for c in candidates}
         for eid in web_ids:
             if eid not in have:
@@ -128,13 +140,16 @@ def find_events(store: Store, llm: LLM, user_id: str, request: str, now: datetim
 
     by_id = {e.id: e for e in kept}
     if config.rerank and kept:
+        progress(f"Picking the best of {len(kept)} options")
         ranked = llm.rerank(request, prefs, free_time, kept, config.k)
         picks = [Pick(by_id[p.id], p.reason, fits(by_id[p.id]))
                  for p in ranked.picks if p.id in by_id][: config.k]
     else:
         picks = [Pick(e, "keyword and date match", fits(e)) for e in kept[: config.k]]
 
-    return FindResult(request, parsed, free_time, picks, removed, sources)
+    if not candidates:
+        warnings.append("Nothing found yet. Import your emails with `recess sync`, or try a broader request.")
+    return FindResult(request, parsed, free_time, picks, removed, sources, warnings)
 
 
 def _passes_filters(ev: Event, parsed: ParsedRequest) -> bool:
@@ -153,21 +168,28 @@ def _passes_filters(ev: Event, parsed: ParsedRequest) -> bool:
 
 
 def _web_search(store: Store, llm: LLM, user_id: str, request: str, parsed: ParsedRequest,
-                prefs: Preferences) -> list[str]:
+                prefs: Preferences) -> tuple[list[str], str | None]:
+    """Event ids found on the web, plus a warning to show if something went wrong.
+
+    Web search is a bonus, so a failure never stops the search, but it's always reported.
+    Only non-empty results are cached, so an empty or failed search is retried next time.
+    """
     key = hashlib.sha1(
         f"{user_id}|{prefs.city}|{parsed.date_from}|{parsed.date_to}|{request.lower().strip()}".encode()
     ).hexdigest()
     cached = store.cache_get(key, WEB_CACHE_HOURS)
-    if cached is not None:
-        return cached
+    if cached:
+        return cached, None
     try:
         events = llm.web_events(request, parsed, prefs)
-    except Exception:
-        return []  # web is a bonus: never fail the search because of it
+    except Exception as exc:
+        return [], f"Web search failed: {type(exc).__name__}: {exc}"
     ids = [store.upsert_event(user_id, ev, "web", _domain(ev.url)) for ev in events
            if _valid_date(ev.start_date)]
+    if not ids:
+        return [], "Web search ran but found nothing usable for those dates."
     store.cache_put(key, ids)
-    return ids
+    return ids, None
 
 
 def _valid_date(value: str) -> bool:

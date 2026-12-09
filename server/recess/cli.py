@@ -26,6 +26,65 @@ def _print(data) -> None:
     print(json.dumps(data, indent=2, ensure_ascii=False, default=str))
 
 
+def _progress():
+    """Print what's happening, with elapsed seconds, so a long search never looks frozen."""
+    import time
+    start = time.monotonic()
+
+    def report(msg: str) -> None:
+        end = "." if msg == "Done" else "..."
+        print(f"  [{time.monotonic() - start:4.0f}s] {msg}{end}", file=sys.stderr, flush=True)
+    return report
+
+
+def _when(r: dict) -> str:
+    from datetime import date, time
+    d = date.fromisoformat(r["start_date"]).strftime("%a %b %-d")
+    if r.get("end_date") and r["end_date"] != r["start_date"]:
+        d += " to " + date.fromisoformat(r["end_date"]).strftime("%a %b %-d")
+    if r.get("start_time"):
+        d += ", " + time.fromisoformat(r["start_time"]).strftime("%-I:%M%p").replace(":00", "").lower()
+    return d
+
+
+def _price(r: dict) -> str | None:
+    if r.get("is_free") or r.get("price_min") == 0:
+        return "free"
+    if r.get("price_min") is not None:
+        hi = r.get("price_max")
+        return f"${r['price_min']:g}" + (f"-${hi:g}" if hi and hi != r["price_min"] else "")
+    return None
+
+
+def print_results(out: dict) -> None:
+    """Human-readable search results."""
+    if out.get("needs_quiz"):
+        print("Take the quiz first: recess quiz")
+        return
+    for w in out.get("warnings", []):
+        print(f"! {w}")
+    if out.get("free_time"):
+        print("Your free time: " + "; ".join(out["free_time"]))
+    print()
+    if not out["results"]:
+        print("No results.")
+    for i, r in enumerate(out["results"], 1):
+        kind = "" if r.get("kind", "event") == "event" else f"[{r['kind']}] "
+        print(f"{i}. {kind}{r['title']}" + (f" ({r['brand']})" if r.get("brand") else ""))
+        details = [_when(r), r.get("venue"), r.get("neighborhood"), _price(r)]
+        print("   " + " · ".join(d for d in details if d))
+        print(f"   Why: {r['why']}")
+        if r.get("url"):
+            print(f"   {r['url']}")
+        print(f"   from {r.get('source_type')}" + (f" ({r['source_name']})" if r.get("source_name") else "")
+              + f" · id {r['id']}")
+        print()
+    for s in out.get("skipped_because_busy", []):
+        print(f"Skipped {s['title']}: you're busy with {s['busy_with']}")
+    src = out.get("sources", {})
+    print(f"Searched {src.get('index', 0)} saved items + {src.get('web', 0)} new from the web.")
+
+
 def run_quiz() -> dict:
     """Ask the quiz in the terminal. Returns answers keyed by question id."""
     from .quiz import QUESTIONS, QuizError, validate_answer
@@ -77,6 +136,7 @@ def main(argv: list[str] | None = None) -> None:
     f.add_argument("request")
     for step in ("parse", "calendar", "web", "rerank"):
         f.add_argument(f"--no-{step}", action="store_true", help=f"skip the {step} step")
+    f.add_argument("--json", action="store_true", help="print the raw result (what Claude receives)")
     sv = sub.add_parser("save", help="Save the event on a web page")
     sv.add_argument("url")
     sub.add_parser("stats", help="Event counts and usage")
@@ -108,7 +168,10 @@ def main(argv: list[str] | None = None) -> None:
     elif args.cmd == "find":
         config = PipelineConfig(parse=not args.no_parse, calendar=not args.no_calendar,
                                 web=not args.no_web, rerank=not args.no_rerank)
-        _print(_app().find(args.request, config=config))
+        report = _progress()
+        out = _app().find(args.request, config=config, progress=report)
+        report("Done")
+        _print(out) if args.json else print_results(out)
     elif args.cmd == "save":
         _print(_app().save_url(args.url))
     elif args.cmd == "stats":
